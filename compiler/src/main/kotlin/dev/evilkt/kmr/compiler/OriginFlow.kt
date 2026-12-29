@@ -7,6 +7,10 @@ package dev.evilkt.kmr.compiler
 sealed interface FlowValue<out T> {
     data class Source<T>(val origin: T) : FlowValue<T>
     data class Read(val slot: Int, val point: Int) : FlowValue<Nothing>
+    /** A formal argument (or a capture supplied by the invocation). Not a caller slot. */
+    data class Parameter(val index: Int) : FlowValue<Nothing> {
+        init { require(index >= 0) }
+    }
     data class Choice<T>(val alternatives: List<FlowValue<T>>) : FlowValue<T>
     data object Unknown : FlowValue<Nothing>
 }
@@ -15,6 +19,22 @@ data class FlowStore<T>(val slot: Int, val value: FlowValue<T>)
 data class FlowPoint<T>(val predecessors: List<Int>, val store: FlowStore<T>? = null)
 data class ValueOrigins<T>(val candidates: Set<T>, val complete: Boolean) {
     val unique: T? get() = if (complete) candidates.singleOrNull() else null
+}
+
+/** A detached return or write effect. No callee-local points survive this boundary.
+ * Substitution is simultaneous: caller reads still refer to their own program points.
+ */
+data class FlowSummary<T : Any> internal constructor(
+    val sources: Set<T>, val parameters: Set<Int>, val complete: Boolean
+) {
+    fun bind(arguments: List<FlowValue<T>>): FlowValue<T> {
+        val values = buildList {
+            for (source in sources) add(FlowValue.Source(source))
+            for (index in parameters) add(arguments.getOrNull(index) ?: FlowValue.Unknown)
+            if (!complete) add(FlowValue.Unknown)
+        }
+        return values.singleOrNull() ?: FlowValue.Choice(values)
+    }
 }
 
 /** Follow a use back to its reaching writes. The language provider selects
@@ -51,6 +71,12 @@ class OriginFlow<T : Any>(private val points: List<FlowPoint<T>>) {
     }
 
     fun origins(value: FlowValue<T>): ValueOrigins<T> {
+        val result = summarize(value)
+        return ValueOrigins(result.sources, result.complete && result.parameters.isEmpty())
+    }
+
+    fun summarize(value: FlowValue<T>): FlowSummary<T> {
+        val parameters = linkedSetOf<Int>()
         val candidates = linkedSetOf<T>()
         val reads = mutableSetOf<FlowValue.Read>()
         val work = ArrayDeque<FlowValue<T>>()
@@ -58,6 +84,7 @@ class OriginFlow<T : Any>(private val points: List<FlowPoint<T>>) {
         var complete = true
         while (work.isNotEmpty()) {
             when (val current = work.removeLast()) {
+                is FlowValue.Parameter -> parameters += current.index
                 is FlowValue.Source -> candidates += current.origin
                 is FlowValue.Choice -> {
                     if (current.alternatives.isEmpty()) complete = false
@@ -71,6 +98,6 @@ class OriginFlow<T : Any>(private val points: List<FlowPoint<T>>) {
                 FlowValue.Unknown -> complete = false
             }
         }
-        return ValueOrigins(candidates, complete && candidates.isNotEmpty())
+        return FlowSummary(candidates, parameters, complete && (candidates.isNotEmpty() || parameters.isNotEmpty()))
     }
 }

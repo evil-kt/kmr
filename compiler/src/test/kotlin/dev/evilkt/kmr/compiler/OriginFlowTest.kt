@@ -45,4 +45,28 @@ class OriginFlowTest {
         assertEquals(setOf("Book", "Album"), loop(album).candidates)
         assertFailsWith<IllegalArgumentException> { OriginFlow(listOf(FlowPoint<String>(listOf(1)))) }
     }
+    @Test fun summariesSubstituteCallerReadsAtEachCallWithoutLeakingSlots() {
+        val callee = OriginFlow(listOf(entry, store(0, FlowValue.Parameter(1)), FlowPoint(listOf(1))))
+        val summary = callee.summarize(FlowValue.Read(0, 2))
+        assertEquals(setOf(1), summary.parameters)
+        val caller = OriginFlow(listOf(entry, store(0, book), store(1, album), FlowPoint(listOf(2))))
+        val first = summary.bind(listOf(album, FlowValue.Read(0, 2)))
+        val second = summary.bind(listOf(book, FlowValue.Read(0, 3)))
+        assertEquals("Book", caller.origins(first).unique)
+        assertEquals("Album", caller.origins(second).unique)
+        assertFalse(caller.origins(summary.bind(listOf(book))).complete)
+        assertFalse(callee.origins(FlowValue.Read(0, 2)).complete)
+    }
+
+    @Test fun composeChoicesCapturesAndPartialCalls() {
+        val flow = OriginFlow(listOf(entry))
+        val result = flow.summarize(FlowValue.Choice(listOf(FlowValue.Parameter(0), book)))
+        val wrapper = flow.summarize(result.bind(listOf(FlowValue.Parameter(1))))
+        assertEquals("Book", flow.origins(wrapper.bind(listOf(album, book))).unique)
+        assertEquals(setOf("Book", "Album"), flow.origins(wrapper.bind(listOf(book, album))).candidates)
+        val missing = flow.origins(wrapper.bind(listOf(book)))
+        assertEquals(setOf("Book"), missing.candidates)
+        assertFalse(missing.complete)
+        assertFailsWith<IllegalArgumentException> { FlowValue.Parameter(-1) }
+    }
 }
