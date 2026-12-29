@@ -1,0 +1,6 @@
+{
+  "name": "demo",
+  "target": "kgo",
+  "sources": ["Main.kt"],
+  "bindings": ["kgobind.json"]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "shelf",
+  "target": "kjs",
+  "sources": ["Main.kt"],
+  "bindings": ["hints.json"]
+}

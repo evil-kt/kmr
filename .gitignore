@@ -1,0 +1,17 @@
+.gradle/
+.kotlin/
+**/build/
+.idea/
+*.iml
+out/
+.DS_Store
+__pycache__/
+*.pyc
+*.log
+.env
+.env.*
+!.env.example
+local.properties
+*.key
+*.pem
+*.p12

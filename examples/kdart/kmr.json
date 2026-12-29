@@ -1,0 +1,6 @@
+{
+  "name": "books",
+  "target": "kdart",
+  "sources": ["Main.kt"],
+  "bindings": ["catalog.dart"]
+}

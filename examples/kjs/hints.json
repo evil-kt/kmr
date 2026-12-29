@@ -1,0 +1,36 @@
+{
+  "dev.kjs.tables.hello": [
+    {
+      "kotlin": "external fun hello(p0: dynamic): dynamic",
+      "signature": "hello(name: string): string",
+      "documentation": "",
+      "parameters": [
+        {
+          "name": "name",
+          "type": "string",
+          "optional": false,
+          "rest": false,
+          "keys": [],
+          "array": false
+        }
+      ]
+    }
+  ],
+  "dev.kjs.tables.twice": [
+    {
+      "kotlin": "external fun twice(p0: dynamic): dynamic",
+      "signature": "twice(x: number): number",
+      "documentation": "",
+      "parameters": [
+        {
+          "name": "x",
+          "type": "number",
+          "optional": false,
+          "rest": false,
+          "keys": [],
+          "array": false
+        }
+      ]
+    }
+  ]
+}
