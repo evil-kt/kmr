@@ -1,0 +1,5 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="dev.evilkt.kmr">
+        <kotlinHost implementation="dev.evilkt.kmr.intellij.EvilKotlin"/>
+    </extensions>
+</idea-plugin>

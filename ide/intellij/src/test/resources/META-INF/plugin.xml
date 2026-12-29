@@ -1,0 +1,11 @@
+<idea-plugin>
+    <id>dev.evilkt.kmr.probe</id>
+    <name>KMR isolated acceptance probe</name>
+    <version>1</version>
+    <vendor>evil-kt</vendor>
+    <depends>com.intellij.modules.platform</depends>
+    <depends>dev.evilkt.kmr</depends>
+    <extensions defaultExtensionNs="com.intellij">
+        <appStarter id="kmrProbe" implementation="dev.evilkt.kmr.intellij.Probe"/>
+    </extensions>
+</idea-plugin>

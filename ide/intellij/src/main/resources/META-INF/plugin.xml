@@ -1,0 +1,29 @@
+<idea-plugin>
+    <id>dev.evilkt.kmr</id>
+    <name>KMR (Kotlin MultiRuntime)</name>
+    <vendor>evil-kt</vendor>
+    <version>0.5.0</version>
+    <description>Experimental Kotlin project analysis, source navigation and preview components for KMR.</description>
+    <idea-version since-build="262" until-build="263.*"/>
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.lang</depends>
+    <depends optional="true" config-file="idea.xml">org.jetbrains.kotlin</depends>
+    <depends optional="true" config-file="ksharp.xml">dev.dotktr</depends>
+    <depends optional="true" config-file="evil.xml">dev.evilkt.kotlin</depends>
+    <extensionPoints>
+        <extensionPoint name="kotlinHost" interface="dev.evilkt.kmr.intellij.KotlinHost" dynamic="true"/>
+    </extensionPoints>
+    <extensions defaultExtensionNs="com.intellij">
+        <annotator language="kotlin" implementationClass="dev.evilkt.kmr.intellij.Checks"/>
+        <gotoDeclarationHandler implementation="dev.evilkt.kmr.intellij.Navigation"/>
+        <completion.contributor language="kotlin" implementationClass="dev.evilkt.kmr.intellij.Members"/>
+    </extensions>
+    <actions>
+        <action id="KMR.Analyze" class="dev.evilkt.kmr.intellij.AnalyzeAction" text="Analyze KMR Module">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+        <action id="KMR.RenameExternal" class="dev.evilkt.kmr.intellij.RenameExternal" text="Rename External Declaration">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+    </actions>
+</idea-plugin>

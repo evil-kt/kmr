@@ -1,0 +1,8 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="dev.evilkt.kmr">
+        <kotlinHost implementation="dev.evilkt.kmr.intellij.OfficialKotlin"/>
+    </extensions>
+    <extensions defaultExtensionNs="com.intellij">
+        <gotoDeclarationHandler implementation="dev.evilkt.kmr.intellij.PlatformNavigation" order="first"/>
+    </extensions>
+</idea-plugin>

@@ -1,0 +1,22 @@
+<idea-plugin>
+    <id>dev.evilkt.kotlin</id>
+    <name>evil-kt Kotlin Host (local preview)</name>
+    <vendor>evil-kt</vendor>
+    <version>0.1.0</version>
+    <description>Standalone Kotlin syntax host using the local KSharp PSI library.</description>
+    <idea-version since-build="262" until-build="263.*"/>
+    <depends>com.intellij.modules.lang</depends>
+    <incompatible-with>org.jetbrains.kotlin</incompatible-with>
+    <incompatible-with>org.jetbrains.kotlin.basic</incompatible-with>
+    <incompatible-with>dev.dotktr</incompatible-with>
+    <extensions defaultExtensionNs="com.intellij">
+        <fileType name="Kotlin" language="kotlin" implementationClass="org.jetbrains.kotlin.idea.KotlinFileType" fieldName="INSTANCE" extensions="kt"/>
+        <lang.parserDefinition language="kotlin" implementationClass="org.jetbrains.kotlin.parsing.KotlinParserDefinition"/>
+        <lang.syntaxHighlighterFactory language="kotlin" implementationClass="org.jetbrains.kotlin.idea.base.highlighting.KotlinSyntaxHighlighterFactory"/>
+        <lang.braceMatcher language="kotlin" implementationClass="org.jetbrains.kotlin.idea.KotlinPairMatcher"/>
+        <lang.commenter language="kotlin" implementationClass="org.jetbrains.kotlin.idea.KotlinCommenter"/>
+        <lang.foldingBuilder language="kotlin" implementationClass="org.jetbrains.kotlin.idea.KotlinFoldingBuilder"/>
+        <stubElementTypeHolder class="org.jetbrains.kotlin.psi.stubs.elements.KtStubElementTypes" externalIdPrefix="kotlin."/>
+        <applicationService serviceInterface="org.jetbrains.kotlin.psi.KtPsiMutationService" serviceImplementation="org.jetbrains.kotlin.idea.base.psi.KtPsiMutationServiceImpl"/>
+    </extensions>
+</idea-plugin>
