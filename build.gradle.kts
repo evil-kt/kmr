@@ -7,7 +7,7 @@ plugins {
 
 subprojects {
     group = "com.evil-kt.kmr"
-    version = "0.1.0-kjs.4-SNAPSHOT"
+    version = "0.1.0-kjs.5-SNAPSHOT"
 
     // Only reusable libraries. Neither a standalone frontend nor an IDE plugin
     // should leak onto a consumer's compiler classpath.
