@@ -35,7 +35,10 @@ class InvocationGraph {
             val child = allocate(callee)
             edges[child.point(callee.entry)] = listOf(prior?.second ?: start)
             val last = child.point(callee.exit)
-            edges[end] = listOf(last)
+            // Only splice the selected edge. Other branches may reach the
+            // continuation without executing this call.
+            val replace = prior?.second ?: start
+            edges[end] = edges[end].map { if (it == replace) last else it }
             continuations[after] = start to last
             return child
         }

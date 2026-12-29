@@ -41,6 +41,20 @@ class InvocationGraphTest {
         assertNull(flow.origins(FlowValue.Read(0, root.point(3))).unique)
     }
 
+    @Test fun insertingCallsOnOneEdgeDoesNotEraseABypass() {
+        val graph = InvocationGraph()
+        val root = graph.root(FlowBody(listOf(emptyList(), listOf(0), listOf(0,1), listOf(2)), 0, 3))
+        val first = root.invoke(1, 2, line(3))
+        root.invoke(1, 2, line(2))
+        val flow = OriginFlow(graph.points(mapOf(
+            root.point(0) to FlowStore(0, book),
+            first.point(1) to FlowStore(0, album)
+        )))
+        val result = flow.origins(FlowValue.Read(0, root.point(3)))
+        assertTrue(result.complete)
+        assertEquals(setOf("Book", "Album"), result.candidates)
+    }
+
     @Test fun invalidFramesCannotRedirectUnrelatedControlFlow() {
         val graph = InvocationGraph()
         val root = graph.root(line(4))
