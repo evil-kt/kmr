@@ -45,4 +45,6 @@ val frontend = Frontend(Platforms(listOf(Books("title"))), K2Frontend())
 python3 -B compiler/k2/build_for_host.py --lib "$K2_LIB" --out "$OUT/kmr-k2.jar"
 ```
 
+脚本使用根目录 `gradle.properties` 中的 `kmrVersion` 选择同版模型 JAR。若构建模型时传了 `-PkmrVersion=...`，运行脚本时也传入相同的 `--kmr-version ...`。
+
 `K2_LIB` 需要同一版本的 `kotlin-compiler-embeddable` 及其依赖。运行时放入 `type/build/libs` 和 `compiler/build/libs` 的模型 JAR、对应版本的 `kmr-k2.jar` 及宿主依赖。K2 原生 API 可能变化，不保证跨版本复用同一个桥接 JAR。

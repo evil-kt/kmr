@@ -13,4 +13,16 @@ KMR 是一个实验性的 Kotlin 编译器与 IDE 基础库。它为不同运行
 compiler/jvm/build/install/kmr/bin/kmr examples/kjs/kmr.json
 ```
 
+## 按需引入源码
+
+`./gradlew kmrSourcesZip` 在 `build/distributions/` 生成公共源码 ZIP 和 SHA-256 文件。下游按 [源码清单与接入说明](docs/sources.md) 选择能力。类型、调用流、查找索引、投影作用域和编辑预览可直接使用。选择缓存会话、发布管理或并发工作区时，由下游提供一个同步函数的 `actual`。
+
+[独立 KMP 示例](examples/sources/build.gradle.kts) 只读取生成的 ZIP，可以分别试用无平台实现的组合和自带 JVM、JS 实现的组合。
+
+```sh
+./gradlew kmrSourcesZip
+./gradlew -p examples/sources -PkmrModules=editing,projection compileKotlinJvm compileKotlinJs
+./gradlew -p examples/sources -PkmrModules=session jvmTest compileKotlinJs
+```
+
 [Apache License 2.0](LICENSE)

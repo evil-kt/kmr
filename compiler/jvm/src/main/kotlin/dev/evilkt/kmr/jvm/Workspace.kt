@@ -58,6 +58,10 @@ fun ModuleAnalysis.report(): Report {
 private fun KType.render(): String = when (this) {
     is ClassType -> classifier.key + if (arguments.isEmpty()) "" else
         arguments.joinToString(", ", "<", ">") { it.render() }
+    is FlexibleType -> if (upper == NullableType(lower)) lower.render() + "!" else "(${lower.render()}..${upper.render()})"
+    is DefinitelyNotNull -> element.render() + " & kotlin.Any"
+    is Intersection -> conjuncts.joinToString(" & ") { it.render() }
+    is ProjectedType -> kind.name.lowercase() + " " + element.render()
     is NullableType -> element.render() + "?"
     is TypeParameter -> "T$index"
     is UnsupportedType -> description

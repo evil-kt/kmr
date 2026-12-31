@@ -14,13 +14,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lib", type=Path, required=True, help="trusted directory with one Kotlin compiler and its dependencies")
     parser.add_argument("--out", type=Path, required=True, help="output JAR for this K2 version")
+    parser.add_argument("--kmr-version", help="match a -PkmrVersion override when building the model JARs")
     args = parser.parse_args()
+    version = args.kmr_version or next(
+        line.split("=", 1)[1].strip() for line in (ROOT / "gradle.properties").read_text().splitlines()
+        if line.startswith("kmrVersion=")
+    )
     deps = []
     for name in ("type", "compiler"):
-        matches = list((ROOT / name / "build/libs").glob(name + "-*.jar"))
-        if len(matches) != 1:
-            parser.error(f"Run :type:jar :compiler:jar in {ROOT} first")
-        deps.extend(matches)
+        model = ROOT / name / "build/libs" / f"{name}-{version}.jar"
+        if not model.is_file():
+            parser.error(f"Missing {model}. Run :type:jar :compiler:jar -PkmrVersion={version} first")
+        deps.append(model)
     if len(list(args.lib.glob("kotlin-compiler-embeddable-*.jar"))) != 1:
         parser.error("Expected one kotlin-compiler-embeddable distribution")
     compiler = os.pathsep.join(str(p) for p in sorted(args.lib.glob("*.jar"))

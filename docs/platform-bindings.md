@@ -2,7 +2,7 @@
 
 ## 从一次分析获得绑定
 
-[ExternalBindings.kt](../compiler/src/main/kotlin/dev/evilkt/kmr/compiler/ExternalBindings.kt) 定义共享数据。`Platform.prepare` 可返回 `Contribution(headers, projections = provider)`。实现 `ProjectionProvider` 时，用 `result.forEachHeader(headers)` 访问源声明、所属类型与 FIR 给出的声明区间。应用自建 K2 会话时，可以在 `capture` 后、`deliver` 前调用 `session.project(provider, input, headers)`。原生消费者和后续查询拿到同一份 `result.external`。
+[ExternalBindings.kt](../compiler/analysis/src/commonMain/kotlin/dev/evilkt/kmr/compiler/ExternalBindings.kt) 定义共享数据。`Platform.prepare` 可返回 `Contribution(headers, projections = provider)`。实现 `ProjectionProvider` 时，用 `result.forEachHeader(headers)` 访问源声明、所属类型与 FIR 给出的声明区间。应用自建 K2 会话时，可以在 `capture` 后、`deliver` 前调用 `session.project(provider, input, headers)`。原生消费者和后续查询拿到同一份 `result.external`。
 
 | 数据 | 用法 |
 | --- | --- |
@@ -14,13 +14,13 @@
 
 `analysis.result.external.bindingAt(path, offset)` 只返回唯一匹配。位置按输入文档从 0 开始，结束位置不在区间内。来源缺失或有歧义时，不应猜测原始文件或执行编辑。
 
-[载荷注册](../compiler/src/main/kotlin/dev/evilkt/kmr/compiler/ExternalBindings.kt)只接受宿主显式提供的种类、版本和字段解码器。`K2Incremental` 的可选 `projections` 和 `payloads` 让磁盘和常驻分析保存同一份载荷。格式、解码器版本或环境变化时重建。有源码改动时重新关联位置。`TargetEnvironment` 包含变体、平台版本、目标标准库、能力、选项和外部契约。宿主要对没有反映在头文件中的环境变化更新相应摘要。
+[载荷注册](../compiler/analysis/src/commonMain/kotlin/dev/evilkt/kmr/compiler/ExternalBindings.kt)只接受宿主显式提供的种类、版本和字段解码器。`K2Incremental` 的可选 `projections` 和 `payloads` 让磁盘和常驻分析保存同一份载荷。格式、解码器版本或环境变化时重建。有源码改动时重新关联位置。`TargetEnvironment` 包含变体、平台版本、目标标准库、能力、选项和外部契约。宿主要对没有反映在头文件中的环境变化更新相应摘要。
 
 ## 增量失效与发布
 
-[IncrementalPlanner](../compiler/src/main/kotlin/dev/evilkt/kmr/compiler/Incremental.kt) 允许平台提供 `ModuleState.lookups` 和 `candidates`。每次实际查找记录调用方、作用域、名称及依赖位置，包括未命中时的查找。候选集合变化和候选签名变化都会重新检查这些调用方，仅修改实现时沿内联边传播。K2 参考前端通过 `LookupTracker` 收集文件查找记录。编译器或插件没有提供完整记录时，保留保守的文本筛选和全量回退。
+[IncrementalPlanner](../compiler/incremental/src/commonMain/kotlin/dev/evilkt/kmr/compiler/Incremental.kt) 允许平台提供 `ModuleState.lookups` 和 `candidates`。每次实际查找记录调用方、作用域、名称及依赖位置，包括未命中时的查找。候选集合变化和候选签名变化都会重新检查这些调用方，仅修改实现时沿内联边传播。K2 参考前端通过 `LookupTracker` 收集文件查找记录。编译器或插件没有提供完整记录时，保留保守的文本筛选和全量回退。
 
-每个模块和环境单独持有一个 [Publications](../compiler/src/main/kotlin/dev/evilkt/kmr/compiler/Publications.kt)。`begin` 生成本次票据。`record` 接受草稿结果，只有有效结果可以成为可用声明。平台在独立目录生成、链接和验证，全部成功后调用 `publish` 在互斥区内切换已完成的产物。该回调应只做一次原子替换，平台负责临时文件回收。新的请求和取消会使旧票据失效。`current()` 分别提供草稿、声明和产物的版本。
+每个模块和环境单独持有一个 [Publications](../compiler/publication/src/commonMain/kotlin/dev/evilkt/kmr/compiler/Publications.kt)。`begin` 生成本次票据。`record` 接受草稿结果，只有有效结果可以成为可用声明。平台在独立目录生成、链接和验证，全部成功后调用 `publish` 在互斥区内切换已完成的产物。该回调应只做一次原子替换，平台负责临时文件回收。新的请求和取消会使旧票据失效。`current()` 分别提供草稿、声明和产物的版本。
 
 ## IntelliJ 工作区
 

@@ -8,6 +8,7 @@ import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonWriter
 import dev.evilkt.kmr.compiler.*
 import dev.evilkt.kmr.type.*
+import dev.evilkt.kmr.type.ProjectionKind
 import java.io.File
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
@@ -37,6 +38,7 @@ private data class Facts(
     val accesses: List<LibraryAccess>,
     val functions: List<FunctionShape>,
     val calls: List<CallSite>,
+    val returns: List<ReturnSite>,
     val expressions: List<ExpressionFact>,
     val diagnostics: List<Diagnostic>
 )
@@ -48,7 +50,7 @@ private data class FileShape(
     val namespace: String, val queries: Set<LookupName> = emptySet()
 )
 
-private const val SNAPSHOT_VERSION = 5
+private const val SNAPSHOT_VERSION = 16
 private data class SavedAnalysis(
     val version: Int, val key: String, val files: Map<String, FileShape>, val facts: Map<String, Facts>,
     val external: ExternalSnapshot?
@@ -62,11 +64,12 @@ private fun FrontendResult.facts(paths: Set<String>): Map<String, Facts> {
     val accesses = libraryAccesses.groupBy { it.use.path }
     val shapes = functions.groupBy { it.origin.path }
     val sites = calls.groupBy { it.use.path }
+    val exits = returns.groupBy { it.use.path }
     val expressions = expressionTypes.entries.groupBy({ it.key.path }, { ExpressionFact(it.key, it.value) })
     val warnings = diagnostics.groupBy { it.span?.path.orEmpty() }
     return (paths + warnings.keys).associateWith { path ->
         Facts(refs[path].orEmpty(), props[path].orEmpty(), handles[path].orEmpty(), accesses[path].orEmpty(),
-            shapes[path].orEmpty(), sites[path].orEmpty(), expressions[path].orEmpty(), warnings[path].orEmpty())
+            shapes[path].orEmpty(), sites[path].orEmpty(), exits[path].orEmpty(), expressions[path].orEmpty(), warnings[path].orEmpty())
     }
 }
 
@@ -384,6 +387,7 @@ class K2Incremental(
             libraryAccesses = merge(result.libraryAccesses, Facts::accesses, LibraryAccess::use),
             functions = merge(result.functions, Facts::functions, FunctionShape::origin),
             calls = merge(result.calls, Facts::calls, CallSite::use) { it.copy(target = it.target?.let(::relocate)) },
+            returns = merge(result.returns, Facts::returns, ReturnSite::use),
             expressionTypes = expressions)
     }
 
@@ -476,6 +480,23 @@ private object FactTypeAdapter : TypeAdapter<KType>() {
                 out.value("?")
                 write(out, value.element)
             }
+            is FlexibleType -> {
+                out.value("flex")
+                write(out, value.lower)
+                write(out, value.upper)
+            }
+            is DefinitelyNotNull -> {
+                out.value("!")
+                write(out, value.element)
+            }
+            is Intersection -> {
+                out.value("&")
+                value.conjuncts.forEach { write(out, it) }
+            }
+            is ProjectedType -> {
+                out.value(value.kind.name)
+                write(out, value.element)
+            }
             is UnsupportedType -> out.value("x").value(value.description)
             StarProjection -> out.value("*")
             else -> error("Unsupported FIR fact $value")
@@ -491,6 +512,11 @@ private object FactTypeAdapter : TypeAdapter<KType>() {
                 "c" -> ClassType(id(), buildList { while (input.hasNext()) add(read(input)) })
                 "t" -> TypeParameter(id(), input.nextInt())
                 "?" -> NullableType(read(input))
+                "flex" -> FlexibleType(read(input), read(input))
+                "!" -> DefinitelyNotNull(read(input))
+                "&" -> Intersection(buildList { while (input.hasNext()) add(read(input)) })
+                "IN" -> ProjectedType(ProjectionKind.IN, read(input))
+                "OUT" -> ProjectedType(ProjectionKind.OUT, read(input))
                 "x" -> UnsupportedType(input.nextString())
                 "*" -> StarProjection
                 else -> throw com.google.gson.JsonParseException("Unknown FIR type $kind")

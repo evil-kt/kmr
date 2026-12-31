@@ -6,7 +6,12 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
-    repositories { mavenCentral() }
+    repositories {
+        mavenCentral()
+        maven("https://packages.jetbrains.team/maven/p/ij/intellij-dependencies") {
+            content { includeModule("org.jetbrains", "syntax-api-jvm") }
+        }
+    }
 }
 
 rootProject.name = "kmr"

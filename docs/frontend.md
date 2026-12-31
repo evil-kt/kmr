@@ -1,6 +1,6 @@
 # 组装前端
 
-[Frontend](../compiler/src/main/kotlin/dev/evilkt/kmr/compiler/Frontend.kt) 连接三个对象。宿主传入 `ModuleInput`，选中的 `Platform` 产生声明与扩展规则，`LanguageFrontend` 负责实际的语言分析。每次分析建立独立的 `TypeSystem`。平台 ID 在同一个注册表中必须唯一，当前支持 SPI 版本 1。
+[Frontend](../compiler/analysis/src/commonMain/kotlin/dev/evilkt/kmr/compiler/Frontend.kt) 连接三个对象。宿主传入 `ModuleInput`，选中的 `Platform` 产生声明与扩展规则，`LanguageFrontend` 负责实际的语言分析。每次分析建立独立的 `TypeSystem`。平台 ID 在同一个注册表中必须唯一，当前支持 SPI 版本 1。
 
 ```kotlin
 import dev.evilkt.kmr.compiler.Frontend
@@ -25,21 +25,83 @@ fun main() {
 3. [FirSnapshots.capture](../compiler/k2/src/main/kotlin/dev/evilkt/kmr/k2/FirSnapshots.kt) 将选定文件的声明、泛型上界、表达式类型、引用与调用复制成独立数据。自建会话可以单独调用它，也可以通过 [NativeFrontend](../compiler/k2/src/main/kotlin/dev/evilkt/kmr/k2/NativeFrontend.kt) 传递诊断并同步消费目标 IR。位置为 UTF-16 半开区间，按实际交给编译器的源码计算。指向生成头文件的引用仍需平台映射回外部语言。
 4. `Contribution.files/providers/relations/inference/names` 作用于抽取后的 KMR 查询。仅提供 `InferenceRule` 不会改变 K2 看到的返回类型。
 
+## 分析公共源码集
+
+[`K2CommonFrontend`](../compiler/jvm/src/main/kotlin/dev/evilkt/kmr/jvm/K2CommonFrontend.kt) 在 JVM 宿主中使用 Kotlin 的 K2 Metadata 前端。它一次分析整个公共模块，允许没有平台 `actual` 的 `expect` 声明。通过 `libraries` 显式传入公共依赖。该入口只产生可脱离 K2 会话的语义信息，目标后端负责提供缺失的平台实现。
+
+宿主可以用 [`kotlinSources`](../compiler/jvm/src/main/kotlin/dev/evilkt/kmr/jvm/SourceArchive.kt) 读取给定根目录下的 Kotlin 文件。调用方提供固定的归档 SHA-256，加载器校验后按路径排序，保留原始文件路径、文本和 UTF-16 位置，拒绝重复路径和越界路径。
+
+```kotlin
+val sources = kotlinSources(archive, sha256, "commonMain")
+val input = ModuleInput("shared", platformId, sources)
+val frontend = K2CommonFrontend(libraries = commonDependencies)
+val result = Frontend(platforms, frontend).analyze(input).result
+check(result.successful) { result.diagnostics }
+val bodies = result.functions.filter { it.signature != null && it.hasBody && !it.expected }
+```
+
+构建 Kotlin 标准库自身时，受信任的宿主可传入 `K2LibrarySettings(standardLibrary = true, optIns = ...)`，并按源码版本启用 `collectionLiterals` 和 `companionBlocks`。公共前端此时由源码定义内建类型。分析依赖 JVM 内建类型的局部库源码时可用 `K2Frontend(settings = ...)`。这些开关不会从工程配置自动开启。普通应用仍使用默认前端参数。公共模块目前全量分析，下面的增量会话适用于 JVM 前端。
+
 ## 函数签名和调用位置
 
-通过内存中的 `FrontendResult` 可以读取 [函数与调用信息](../compiler/src/main/kotlin/dev/evilkt/kmr/compiler/Frontend.kt)。它们与公开声明分开，平台后端不必根据函数名或源码文本推测结果类型。
+通过内存中的 `FrontendResult` 可以读取 [函数与调用信息](../compiler/analysis/src/commonMain/kotlin/dev/evilkt/kmr/compiler/Frontend.kt)。它们与公开声明分开，平台后端不必根据函数名或源码文本推测结果类型。
 
 - `functions` 记录有真实源码的函数、构造器和 Lambda 的位置、参数类型、推断的结果类型和挂起标记。返回可空值的多行 Lambda 仍保留可空结果。
 - `calls` 按引用位置保留可定位的声明、可调用符号名、当前调用的结果类型、显式接收者类型和挂起标记。泛型调用可以指回原始声明，同时得到替换后的类型。类和方法各自拥有类型参数。私有泛型方法的类型参数也能由 `TypeParameter.owner` 找到源位置，方法不会因此进入公开作用域。
+- `FunctionShape.signature` 和 `CallSite.signature` 对顶层函数使用声明处的重载键，可将二进制依赖的调用匹配到源码实现。键包含限定名、类型参数数目、扩展接收者和形参类型，泛型参数以位置表示。后端仍需处理私有函数的文件归属、冲突及平台类型映射。
+- `FunctionShape.hasBody`、`expected`、`extensionReceiver` 和 `hasContract` 分别记录函数体、平台期望、扩展接收者和经 K2 解析的契约。调用的 `implicitReceiver` 区分隐式接收者与同名构造器，能穿过智能转换。
+- `ProjectedType` 在替换时保留 `in`、`out` 方向。运行时表示由目标平台决定。参见 [LibrarySourceTest](../compiler/jvm/src/test/kotlin/dev/evilkt/kmr/jvm/LibrarySourceTest.kt)。
 - `CallSite.typeArguments` 提供调用点经过推断的实参。例如对 `fun <T> pass(value: T): T` 调用 `pass("x")` 时，后端能直接取得 `String`。
 - `expressionTypes` 用 `Span` 索引源码表达式的结果类型。稳定智能转换使用原表达式的位置，例如 `if (key is ValueKey<*>) key.value` 中第二个 `key` 指向 `ValueKey<*>`。`StarProjection` 保留星投影，由目标平台决定其表示。缺失、错误和合成表达式不保证有条目。
 - `references` 可定位私有方法引用和主构造器的私有属性。增加位置不会把私有声明加入公开导出。CLI 的 JSON 报告继续使用原有的引用表，新增的函数和调用列表保留在内存中。
 
 参见 [CallableSnapshotTest](../compiler/jvm/src/test/kotlin/dev/evilkt/kmr/jvm/CallableSnapshotTest.kt)。
 
+### 按平台匹配 expect 和 actual
+
+需要将公共模块接入平台实现时，将两组源码一起交给 `K2Frontend`，并在 `K2LibrarySettings.commonSources` 中给出公共片段的逻辑路径。K2 校验接收者、参数类型、可见性和返回值。KMR 还检查缺失的顶层函数重载，保留 `FunctionShape.actual` 标志和配对双方的声明位置。普通应用默认不开启该模式。
+
+```kotlin
+val options = K2LibrarySettings(commonSources = setOf("common/Clock.kt"))
+val result = K2Frontend(settings = options).analyze(input, emptyList())
+check(result.successful) { result.diagnostics }
+val pairs = result.actualBindings()
+```
+
+[`expectSources`](../compiler/analysis/src/commonMain/kotlin/dev/evilkt/kmr/compiler/Actualization.kt) 可从已检查的源码集提取待匹配的函数声明。宿主提供每个文件包名和导入结束的偏移量。投影在内存中保留原有路径、行和 UTF-16 区间，匹配结束后可直接定位到原文件。投影不作为可执行实现。当前配对 API 处理有源码函数体的顶层 `actual fun`，尚未涵盖实际类型别名、类和属性。分片匹配需要全量分析。
+
+### 按调用选择实现
+
+[`functionDependencies()`](../compiler/analysis/src/commonMain/kotlin/dev/evilkt/kmr/compiler/DependencyClosure.kt) 按源码中的声明区间组织顶层函数的依赖。局部函数、Lambda 和函数引用归入所在的顶层实现。以区间为键可以区分不同文件的同名私有函数。应用与预编译库之间则通过 `signature` 匹配。JVM 宿主可在抽取签名时提供 `signatureAliases`，例如将 `java.util.Comparator` 对齐到 `kotlin.Comparator`，表达式类型仍来自当前平台。
+
+```kotlin
+val edges = analysis.result.functionDependencies()
+val closure = dependencyClosure(entrySpans, edges.filterKeys { it !in platformImplementations })
+val selected = closure.included
+val platformRequirements = closure.external
+```
+
+`dependencyClosure` 也接受其他标识符和邻接表。遍历会消除重复并处理环。没有对应实现的键保留在 `external`，由宿主检查平台映射。该图只自动枚举当前模块可定位的顶层函数。类布局、内在操作和二进制依赖的识别属于目标后端。
+
+[`availableSources`](../compiler/analysis/src/commonMain/kotlin/dev/evilkt/kmr/compiler/DependencyClosure.kt) 接收候选实现、依赖边和平台可提供的边界。它沿反向依赖排除无法闭合的调用方，保留依赖齐全的递归组。返回的 `blockedBy` 为每个被间接排除的节点保留一条直接原因。调用方可据此追踪缺失的类型、操作或平台实现。参见 [SourceSelectionTest](../compiler/src/test/kotlin/dev/evilkt/kmr/compiler/SourceSelectionTest.kt)。
+
+### 实参顺序、默认值和变长参数
+
+对有默认参数、`vararg` 或重排实参的函数，`CallSite.arguments` 会保留 K2 解析的 `ArgumentLayout`。它的 `slots` 按实参的源码顺序记录形参下标，不含接收者。空变长参数可能没有对应实参，同一变长参数中的多个实参共享下标。`varargIndex` 指向该形参，`elementType` 在 K2 给出元素类型时保留调用点的推断结果。通过 `omittedDefaults` 可以得到应补入的默认实参。普通顺序调用可以不携带这个记录。
+
+后端应先按源顺序求值，遇到展开表达式时保留它在变长参数中的位置，最后在声明的作用域中按形参顺序求默认值。只按形参顺序求值会改变带副作用的具名调用。K2 的复合赋值保留选中的操作符，例如 `map += pair` 可直接定位到对应的 `plusAssign` 重载。
+
+`FlexibleType` 保留平台类型的下界与上界，例如 `String!` 的两个边界分别是 `String` 与 `String?`。遇到捕获的类型参数，kmr 保留原位投影和绑定符号。对 `M : MutableMap<in K, V>` 调用 `getOrPut` 时，后端可以恢复键的类型参数而不丢失投影方向。这些事实与实参布局均存入增量快照。
+
+### 内联与返回
+
+`FunctionShape.inlineInfo` 和 `CallSite.inlineInfo` 记录内联函数的声明参数下标。类型实参中需要运行时可用的参数由 `reifiedParameters` 标记，值形参列表不计接收者。`FrontendResult.returns` 记录显式返回的源位置及 K2 解析的函数或 Lambda 目标，支持嵌套标签和非局部返回。内联调用边应使用 `DependencySite.INLINE`，这样修改函数体也会使传递调用方失效。
+
+`DefinitelyNotNull` 保留 `T & Any` 对原类型参数的引用。替换和快照恢复会保留确定非空约束。`Intersection` 保留异构字面量和智能转换推断出的各个类型约束。公开签名可能已经被 K2 收宽，后端可分别读取函数返回类型与表达式的实际类型。上述信息和类型投影都会写入增量快照。
+
 ## 拆分后端声明与实现
 
-[ModuleIr](../compiler/src/main/kotlin/dev/evilkt/kmr/compiler/ModuleIr.kt) 给后端提供由 Kotlin 标准库实现的符号表。它和 `FrontendResult` 一起使用。平台自己选择签名与可执行树的具体类型，KMR 负责身份、归属、依赖和绑定顺序。
+[ModuleIr](../compiler/model/src/commonMain/kotlin/dev/evilkt/kmr/compiler/ModuleIr.kt) 给后端提供由 Kotlin 标准库实现的符号表。它和 `FrontendResult` 一起使用。平台自己选择签名与可执行树的具体类型，KMR 负责身份、归属、依赖和绑定顺序。
 
 - `LinkName(module, namespace, owners, kind, name, discriminator)` 生成稳定的 `SymbolId`。命名空间可以是库或包。支持重载的后端可用规范化的接收者和参数类型作为 `discriminator`。源码位置、机器路径与遍历顺序都不参与身份。
 - `ModuleIrBuilder.declare` 注册签名和归属，`implement` 单独绑定实现。抽象成员和类型别名可以只有签名。`origins` 单独保存 `Span`。位置变化可以和 API 变化分别比较。
@@ -52,7 +114,7 @@ kDart 将函数体、构造器初始化、委托和访问器存入实现表，�
 
 ## 增量编译
 
-[通用的增量规划器](../compiler/src/main/kotlin/dev/evilkt/kmr/compiler/Incremental.kt) 位于 `:compiler`，使用 Kotlin 标准库。后端负责提供能做结构相等比较的签名、实现和位置，或者预先计算它们的摘要。声明和实现沿用 `ModuleIr` 的符号身份与归属。
+[通用的增量规划器](../compiler/incremental/src/commonMain/kotlin/dev/evilkt/kmr/compiler/Incremental.kt) 位于 `:compiler`，使用 Kotlin 标准库。后端负责提供能做结构相等比较的签名、实现和位置，或者预先计算它们的摘要。声明和实现沿用 `ModuleIr` 的符号身份与归属。
 
 ```kotlin
 val plan = IncrementalPlanner.plan(
@@ -121,7 +183,7 @@ K2LiveSession().use { live ->
 
 `libraryAccesses` 在前端内存结果中保留无本地声明位置的外部调用，包含完整名称和类型，后端可据此区分标准库与用户同名函数。K2 结束后，这些数据不持有 FIR 或 PSI 对象。状态存储、刷新、订阅和资源释放交给具体平台。
 
-参考[属性数据结构](../compiler/src/main/kotlin/dev/evilkt/kmr/compiler/Properties.kt)与[真实 K2 测试](../compiler/jvm/src/test/kotlin/dev/evilkt/kmr/jvm/PropertySnapshotTest.kt)。
+参考[属性数据结构](../compiler/model/src/commonMain/kotlin/dev/evilkt/kmr/compiler/Properties.kt)与[真实 K2 测试](../compiler/jvm/src/test/kotlin/dev/evilkt/kmr/jvm/PropertySnapshotTest.kt)。
 
 ## CLI
 
@@ -151,13 +213,13 @@ printf '%s' '{"Main.kt":"import dev.kjs.tables.twice\nfun total() = twice(false)
 
 ## 内容参数和表达式
 
-[ContentShape](../compiler/src/main/kotlin/dev/evilkt/kmr/compiler/Content.kt) 保存平台解析出的单值、列表和回调参数。指定首选参数名后，平台可以据此生成直接内容块或具名作用域。绑定阶段保留调用次序并检查重复、未知与缺少的必填项。平台仍负责实际控件类型、父容器规则与目标代码。
+[ContentShape](../compiler/content/src/commonMain/kotlin/dev/evilkt/kmr/compiler/Content.kt) 保存平台解析出的单值、列表和回调参数。指定首选参数名后，平台可以据此生成直接内容块或具名作用域。绑定阶段保留调用次序并检查重复、未知与缺少的必填项。平台仍负责实际控件类型、父容器规则与目标代码。
 
 [表达式工具](../compiler/jvm/src/main/kotlin/dev/evilkt/kmr/jvm/ContentExpressions.kt) 只拆分已解析的修饰符后缀。前端保留 Unit 内容块中末尾表达式的原始类型，`TypeSystem.findSupertype` 可以结合类型形参上界和实例化的父类型匹配平台声明。
 
 ## 从 Kotlin 导入外部符号
 
-平台可以在请求外部库前用 [KotlinSourceSession](../compiler/jvm/src/main/kotlin/dev/evilkt/kmr/jvm/KotlinSourceSession.kt) 解析当前源码，再调用 [collectForeignUses](../compiler/jvm/src/main/kotlin/dev/evilkt/kmr/jvm/ForeignImports.kt)。传入平台拥有的包根集合，得到 [ForeignUses](../compiler/src/main/kotlin/dev/evilkt/kmr/compiler/ForeignImports.kt)。结果包含文件级 import、别名和 UTF-16 位置，以及按名收集的成员、参数和父类型用法。它只描述语法需求，实际的符号、类型替换和可见性仍由外部解析器与 K2 确认。
+平台可以在请求外部库前用 [KotlinSourceSession](../compiler/jvm/src/main/kotlin/dev/evilkt/kmr/jvm/KotlinSourceSession.kt) 解析当前源码，再调用 [collectForeignUses](../compiler/jvm/src/main/kotlin/dev/evilkt/kmr/jvm/ForeignImports.kt)。传入平台拥有的包根集合，得到 [ForeignUses](../compiler/model/src/commonMain/kotlin/dev/evilkt/kmr/compiler/ForeignImports.kt)。结果包含文件级 import、别名和 UTF-16 位置，以及按名收集的成员、参数和父类型用法。它只描述语法需求，实际的符号、类型替换和可见性仍由外部解析器与 K2 确认。
 
 `KtFile.importedClassifier` 为后端补足没有调用目标的静态限定符。它按显式导入、本包和唯一的通配候选查找，歧义保持未解析。kDart 用这一层区分不同库的同名类型，例如 Flutter 与 Web 各自的 Navigator。平台自己的 URI、包图和类型转换保留在平台实现内。
 

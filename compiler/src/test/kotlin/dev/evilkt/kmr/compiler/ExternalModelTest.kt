@@ -4,6 +4,18 @@ import dev.evilkt.kmr.type.SymbolId
 import kotlin.test.*
 
 class ExternalModelTest {
+    @Test fun environmentAndPayloadsKeepStableKeyOrder() {
+        val input = linkedMapOf("z" to "1", "b" to "2", "a" to "3")
+        val keys = listOf("a", "b", "z")
+        val codec = PayloadCodec("symbol", 1) { it }
+        assertEquals(keys, codec.payload(input).fields.keys.toList())
+        val registry = PayloadRegistry(*input.keys.map { key -> PayloadCodec(key, 1) { it } }.toTypedArray())
+        assertEquals(keys, registry.versions.keys.toList())
+        val environment = TargetEnvironment(options = input, contracts = input)
+        val reversed = input.toList().asReversed().toMap()
+        assertEquals(environment.key().toString(), environment.copy(options = reversed, contracts = reversed).key().toString())
+    }
+
     @Test fun shadowingAndEmptyLookupsRespectScopeAndDependencySite() {
         val user = SymbolId("mod", "user")
         val exported = SymbolId("mod", "exported")

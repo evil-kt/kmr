@@ -9,8 +9,10 @@ import org.jetbrains.kotlin.KtFakeSourceElementKind
 import org.jetbrains.kotlin.KtRealSourceElementKind
 import org.jetbrains.kotlin.KtSourceElement
 import org.jetbrains.kotlin.fir.expressions.*
+import org.jetbrains.kotlin.fir.expressions.impl.FirResolvedArgumentList
 import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.fir.FirElement
+import org.jetbrains.kotlin.fir.contracts.FirResolvedContractDescription
 import org.jetbrains.kotlin.fir.unwrapSubstitutionOverrides
 import org.jetbrains.kotlin.fir.declarations.*
 import org.jetbrains.kotlin.fir.references.FirResolvedNamedReference
@@ -34,6 +36,7 @@ object FirSnapshots {
         files: List<FirFile>,
         diagnostics: List<Diagnostic> = emptyList(),
         reused: Set<String> = emptySet(),
+        signatureAliases: Map<String, String> = emptyMap(),
         path: (FirFile) -> String?
     ): FrontendResult {
         val selected = linkedMapOf<FirFile, String>()
@@ -44,11 +47,11 @@ object FirSnapshots {
             selected[file] = key
         }
         require(seen.containsAll(reused)) { "Retained files outside $module" }
-        return Reader(module).read(selected, diagnostics.toList(), reused)
+        return Reader(module, signatureAliases).read(selected, diagnostics.toList(), reused)
     }
 }
 
-private class Reader(private val module: String) {
+private class Reader(private val module: String, private val signatureAliases: Map<String, String>) {
     private val positions = mutableMapOf<SymbolId, Span>()
     private val targets = mutableMapOf<FirDeclaration, Span>()
     private val refs = mutableListOf<Reference>()
@@ -60,17 +63,25 @@ private class Reader(private val module: String) {
         return SymbolId(if (fq.startsWith("kotlin.")) "kotlin" else module, fq)
     }
 
+    private fun projection(p: ConeTypeProjection): KType = when (p) {
+        is ConeKotlinType -> convert(p)
+        is ConeStarProjection -> StarProjection
+        is ConeKotlinTypeProjectionIn -> ProjectedType(dev.evilkt.kmr.type.ProjectionKind.IN, convert(p.type))
+        is ConeKotlinTypeProjectionOut -> ProjectedType(dev.evilkt.kmr.type.ProjectionKind.OUT, convert(p.type))
+        else -> UnsupportedType(p.toString())
+    }
+
     private fun convert(type: ConeKotlinType): KType {
         val value = when (type) {
+            is ConeFlexibleType -> return FlexibleType(convert(type.lowerBound), convert(type.upperBound))
             is ConeErrorType -> UnsupportedType(type.toString())
+            is ConeDefinitelyNotNullType -> DefinitelyNotNull(convert(type.original))
+            is ConeIntersectionType -> Intersection(type.intersectedTypes.map(::convert))
             is ConeTypeParameterType -> parameters[type.lookupTag] ?: UnsupportedType(type.toString())
-            is ConeClassLikeType -> ClassType(id(type.lookupTag.classId), type.typeArguments.map {
-                when (it) {
-                    is ConeKotlinType -> convert(it)
-                    is ConeStarProjection -> StarProjection
-                    else -> UnsupportedType(it.toString())
-                }
-            })
+            // K2 can use a fresh capture for an inferred argument (e.g. the key in
+            // MutableMap<in K, V>.getOrPut). Detach the original projection and its binder.
+            is ConeCapturedType -> projection(type.constructor.projection)
+            is ConeClassLikeType -> ClassType(id(type.lookupTag.classId), type.typeArguments.map(::projection))
             else -> UnsupportedType(type.toString())
         }
         return if (type.isMarkedNullable) NullableType(value) else value
@@ -84,7 +95,76 @@ private class Reader(private val module: String) {
         }
     }
 
+    @OptIn(UnresolvedExpressionTypeAccess::class)
+    private fun layout(call: FirFunctionCall, fn: FirFunction): ArgumentLayout? {
+        val formals = fn.valueParameters
+        if (formals.isEmpty()) return null
+        val args = call.argumentList as? FirResolvedArgumentList ?: return null
+        val vararg = formals.indexOfFirst { it.isVararg }
+        val defaults = formals.indices.filter { formals[it].defaultValue != null }
+        // Resolved FIR may have stripped FirNamedArgumentExpression wrappers. Trust the
+        // source-ordered mapping rather than looking for syntax wrappers after resolution.
+        if (vararg < 0 && defaults.isEmpty() && args.mapping.size == formals.size &&
+            args.mapping.values.withIndex().all { (i, p) -> p.name == formals[i].name }) return null
+        val names = formals.map { it.name.asString() }
+        val slots = mutableListOf<Int>()
+        var element: KType? = null
+        for ((argument, parameter) in args.mapping) {
+            val index = names.indexOf(parameter.name.asString())
+            if (index < 0) return null
+            if (argument is FirVarargArgumentsExpression) {
+                element = argument.coneElementTypeOrNull?.let(::convert)
+                repeat(argument.arguments.size) { slots.add(index) }
+            } else slots.add(index)
+        }
+        return ArgumentLayout(names, slots, defaults, vararg, element)
+    }
+
+    private fun FirExpression?.implicitThis(): Boolean = when (this) {
+        is FirThisReceiverExpression -> isImplicit
+        is FirSmartCastExpression -> originalExpression.implicitThis()
+        else -> false
+    }
+
     private fun KtSourceElement.range(path: String) = Span(path, startOffset, endOffset)
+
+    // Source and deserialized library symbols have different identities. Only the
+    // declaration's type binders may participate, never the caller's inferred types.
+    private val signatures = java.util.IdentityHashMap<FirNamedFunction, String>()
+    private fun FirFunction.inlineInfo(): InlineInfo? {
+        if (this !is FirNamedFunction || !status.isInline) return null
+        return InlineInfo(
+            typeParameters.indices.filter { typeParameters[it].symbol.fir.isReified },
+            valueParameters.indices.filter { valueParameters[it].isNoinline },
+            valueParameters.indices.filter { valueParameters[it].isCrossinline })
+    }
+
+    private fun signature(fn: FirNamedFunction): String? {
+        val name = fn.symbol.callableId
+        if (name.isLocal || name.classId != null) return null
+        return signatures.getOrPut(fn) {
+            fun render(t: ConeKotlinType): String = when (t) {
+                is ConeDefinitelyNotNullType -> render(t.original) + " & kotlin.Any"
+                is ConeTypeParameterType -> "#" + fn.typeParameters.indexOfFirst { it.symbol.toLookupTag() == t.lookupTag }
+                is ConeClassLikeType -> t.lookupTag.classId.asSingleFqName().asString().let { signatureAliases[it] ?: it } +
+                    if (t.typeArguments.isEmpty()) "" else t.typeArguments.joinToString(",", "<", ">") {
+                        when (it) {
+                            is ConeKotlinType -> render(it)
+                            is ConeKotlinTypeProjection -> it.kind.toString() + " " + render(it.type)
+                            else -> "*"
+                        }
+                    }
+                else -> t.toString()
+            } + if (t.isMarkedNullable) "?" else ""
+            buildString {
+                append(name.asSingleFqName().asString()).append('<').append(fn.typeParameters.size).append('>')
+                fn.receiverParameter?.let { append('@').append(render(it.typeRef.coneType)) }
+                append(fn.valueParameters.joinToString(",", "(", ")") {
+                    (if (it.isVararg) "vararg " else "") + render(it.returnTypeRef.coneType)
+                })
+            }
+        }
+    }
 
     private fun callableKey(node: FirCallableDeclaration): SymbolId {
         val name = requireNotNull(node.symbol.callableId)
@@ -207,6 +287,7 @@ private class Reader(private val module: String) {
         val functions = mutableListOf<FunctionShape>()
         val callableSources = mutableMapOf<FirDeclaration, Span>()
         val calls = mutableListOf<CallSite>()
+        val returns = mutableListOf<ReturnSite>()
         val expressionTypes = mutableMapOf<Span, KType>()
         for ((file, path) in paths) {
             file.accept(object : FirVisitorVoid() {
@@ -225,7 +306,10 @@ private class Reader(private val module: String) {
                     }
                     if (path in reused) return
                     functions += FunctionShape(site, fn.valueParameters.map { convert(it.returnTypeRef.coneType) },
-                        convert(fn.returnTypeRef.coneType), fn.status.isSuspend, fn is FirAnonymousFunction)
+                        convert(fn.returnTypeRef.coneType), fn.status.isSuspend, fn is FirAnonymousFunction,
+                        (fn as? FirNamedFunction)?.let(::signature), fn.receiverParameter?.let { convert(it.typeRef.coneType) },
+                        (fn as? FirNamedFunction)?.contractDescription is FirResolvedContractDescription,
+                        fn.body != null, fn.status.isExpect, fn.inlineInfo(), fn.status.isActual)
                 }
                 override fun visitNamedFunction(namedFunction: FirNamedFunction) {
                     record(namedFunction)
@@ -282,6 +366,10 @@ private class Reader(private val module: String) {
 
                 @OptIn(UnresolvedExpressionTypeAccess::class)
                 override fun visitElement(element: FirElement) {
+                    if (element is FirReturnExpression && element.source?.kind == KtRealSourceElementKind) {
+                        val destination = callableSources[element.target.labeledElement]
+                        if (destination != null) returns += ReturnSite(element.source!!.range(path), destination)
+                    }
                     if (element is FirExpression) {
                         val source = if (element is FirSmartCastExpression && element.isStable)
                             element.originalExpression.source else element.source
@@ -297,20 +385,29 @@ private class Reader(private val module: String) {
                     }
                     if (element is FirFunctionCall || element is FirPropertyAccessExpression) {
                         val access = element
-                        val source = access.source
+                        // Preserve operator and safe-call targets even when FIR has replaced
+                        // their source node. Expression types still belong to the original syntax.
+                        val source = access.source?.takeIf {
+                            it.kind == KtRealSourceElementKind || it.kind == KtFakeSourceElementKind.DesugaredSafeCallExpression ||
+                                it.kind is KtFakeSourceElementKind.DesugaredAugmentedAssign
+                        }
                         val callee = (access.calleeReference as? FirResolvedNamedReference)?.resolvedSymbol
                         val declaration = (callee?.fir as? FirCallableDeclaration)?.unwrapSubstitutionOverrides()
                         val id = declaration?.symbol?.callableId
-                        if (source?.kind == KtRealSourceElementKind && declaration != null) {
+                        if (source != null && declaration != null) {
                             val site = access.calleeReference.source ?: source
                             calls += CallSite(site.range(path), target(declaration) ?: callableSources[declaration],
                                 id?.asSingleFqName()?.asString(), convert(access.resolvedType),
                                 access.explicitReceiver?.let { convert(it.resolvedType) },
                                 declaration.status.isSuspend, access.typeArguments.mapNotNull {
                                     (it as? FirTypeProjectionWithVariance)?.typeRef?.let { ref -> convert(ref.coneType) }
-                                })
+                                }, (declaration as? FirNamedFunction)?.let(::signature),
+                                access.explicitReceiver == null &&
+                                    (access.extensionReceiver.implicitThis() || access.dispatchReceiver.implicitThis()),
+                                (declaration as? FirFunction)?.inlineInfo(),
+                                if (access is FirFunctionCall && declaration is FirFunction) layout(access, declaration) else null)
                         }
-                        if (source?.kind == KtRealSourceElementKind && declaration?.source == null &&
+                        if (source != null && declaration?.source == null &&
                             id != null && !id.isLocal) {
                             val parameters = (declaration as? FirNamedFunction)?.valueParameters.orEmpty()
                             accesses += LibraryAccess(source.range(path), id.asSingleFqName().asString(),
@@ -333,6 +430,6 @@ private class Reader(private val module: String) {
         return FrontendResult(models, diagnostics, positions, refs.distinct(),
             properties.map { (property, span) -> propertyInfo(property, span) }, propertyRefs.distinct(),
             accesses.distinct(), functions.distinct(), calls.distinct(), expressionTypes,
-            bounds.mapValues { (_, refs) -> refs.mapNotNull { it.coneTypeOrNull?.let(::convert) } })
+            bounds.mapValues { (_, refs) -> refs.mapNotNull { it.coneTypeOrNull?.let(::convert) } }, returns = returns)
     }
 }

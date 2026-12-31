@@ -20,13 +20,52 @@ import org.jetbrains.kotlin.util.PerformanceManager
 import java.io.File
 import java.nio.file.Files
 
+/** Host-only settings for compiling library sources. Never inferred from module files. */
+data class K2LibrarySettings(
+    val standardLibrary: Boolean = false,
+    val multiplatform: Boolean = false,
+    val optIns: Set<String> = emptySet(),
+    /** Logical source paths of the common fragment. K2 performs expect/actual matching. */
+    val commonSources: Set<String> = emptySet()
+) {
+    internal fun key() = listOf("library", standardLibrary.toString(), multiplatform.toString()) +
+        optIns.sorted() + listOf("common") + commonSources.sorted()
+}
+
+/** Keep full FIR analysis and source-to-IR compilation on the same language and library settings. */
+internal fun jvmArguments(input: ModuleInput, settings: K2LibrarySettings) = K2JVMCompilerArguments().apply {
+    moduleName = input.name
+    noStdlib = true
+    noReflect = true
+    classpath = File(Unit::class.java.protectionDomain.codeSource.location.toURI()).path
+    if (settings.standardLibrary) {
+        allowKotlinPackage = true
+        // Library algorithms use the host's built-in types. K2's stdlibCompilation
+        // flag is for defining the built-ins themselves.
+        friendPaths = arrayOf(requireNotNull(classpath))
+    }
+    multiPlatform = settings.multiplatform || settings.commonSources.isNotEmpty()
+    optIn = settings.optIns.sorted().toTypedArray()
+    jvmTarget = "21"
+    languageVersion = input.languageVersion
+    apiVersion = input.apiVersion
+    renderInternalDiagnosticNames = true
+}
+
 /** JVM reference frontend. Only the application can supply extension factories. */
-class K2Frontend(private val incremental: K2Incremental? = null) : ExtensibleFrontend {
+class K2Frontend @JvmOverloads constructor(
+    private val incremental: K2Incremental? = null,
+    private val settings: K2LibrarySettings = K2LibrarySettings()
+) : ExtensibleFrontend {
     override fun analyze(
         input: ModuleInput, headers: List<Source>, extensions: List<FrontendExtension>
     ): FrontendResult {
+        require(incremental == null || settings.commonSources.isEmpty()) {
+            "K2 fragment matching requires the complete common and platform modules"
+        }
         val profile = FirExtensions(extensions)
-        incremental?.start(input, headers, profile.fingerprint)
+        val fingerprint = profile.fingerprint + listOf(settings.key())
+        incremental?.start(input, headers, fingerprint)
         var retained = incremental?.retain(input.sources + headers).orEmpty()
         while (retained.isNotEmpty()) {
             try {
@@ -36,7 +75,7 @@ class K2Frontend(private val incremental: K2Incremental? = null) : ExtensibleFro
                 // Retain strictly fewer files on each retry, or fall back to the full module.
                 val next = retained - retry.include
                 retained = if (next.size < retained.size) next else emptyMap()
-                incremental!!.start(input, headers, profile.fingerprint)
+                incremental!!.start(input, headers, fingerprint)
             }
         }
         return resolve(input, headers, retained, profile)
@@ -62,17 +101,14 @@ class K2Frontend(private val incremental: K2Incremental? = null) : ExtensibleFro
             require(sources.size == input.sources.size + headers.size) { "Conflicting source names" }
             val diagnostics = Messages(sources)
             val collector = GroupingMessageCollector(diagnostics, false, false)
-            val args = K2JVMCompilerArguments().apply {
+            val args = jvmArguments(input, settings).apply {
                 freeArgs = sources.filterValues { it.path !in retained }.keys.toList()
-                moduleName = input.name
-                noStdlib = true
-                noReflect = true
-                classpath = File(Unit::class.java.protectionDomain.codeSource.location.toURI()).path
+                if (settings.commonSources.isNotEmpty()) {
+                    val paths = sources.filterValues { it.path in settings.commonSources }.keys
+                    require(paths.size == settings.commonSources.size) { "Unknown common source in ${input.name}" }
+                    commonSources = paths.toTypedArray()
+                }
                 destination = temp.resolve("out").path
-                jvmTarget = "21"
-                languageVersion = input.languageVersion
-                apiVersion = input.apiVersion
-                renderInternalDiagnosticNames = true
             }
             val performance = object : PerformanceManager(JvmPlatforms.defaultJvmPlatform, "KMR") {}
             val arguments = ArgumentsPipelineArtifact(args, Services.EMPTY, disposable, collector, performance)
@@ -103,8 +139,25 @@ class K2Frontend(private val incremental: K2Incremental? = null) : ExtensibleFro
                 if (retained.isNotEmpty()) throw RebuildFir()
                 return FrontendResult(emptyList(), diagnostics.all)
             }
-            val result = FirSnapshots.capture(input.name, files, diagnostics.all, incremental?.reused.orEmpty()) {
+            // Keep the common classifier in overload keys without changing the JVM expression types.
+            val result = FirSnapshots.capture(input.name, files, diagnostics.all, incremental?.reused.orEmpty(),
+                signatureAliases = mapOf("java.util.Comparator" to "kotlin.Comparator",
+                    "java.util.HashMap" to "kotlin.collections.HashMap",
+                    "java.util.LinkedHashMap" to "kotlin.collections.LinkedHashMap",
+                    "java.util.HashSet" to "kotlin.collections.HashSet",
+                    "java.util.LinkedHashSet" to "kotlin.collections.LinkedHashSet",
+                    "java.util.ArrayList" to "kotlin.collections.ArrayList",
+                    "java.lang.StringBuilder" to "kotlin.text.StringBuilder",
+                    "java.lang.Appendable" to "kotlin.text.Appendable")) {
                 sources.getValue(File(requireNotNull(it.sourceFile?.path)).canonicalPath).path
+            }
+            if (settings.commonSources.isNotEmpty() && result.successful) {
+                // The JVM compiler can defer missing-actual diagnostics until a later phase.
+                val actual = result.functions.filter { it.actual && it.hasBody }.mapNotNullTo(hashSetOf()) { it.signature }
+                val missing = result.functions.filter {
+                    it.expected && it.signature != null && it.signature !in actual
+                }.map { Diagnostic("Missing actual for ${it.signature}", true, it.origin, "NO_ACTUAL_FOR_EXPECT") }
+                if (missing.isNotEmpty()) return result.copy(diagnostics = result.diagnostics + missing)
             }
             if (retained.isNotEmpty()) incremental!!.checkEdges(result)
             val committed = incremental?.finish(result, input, headers) ?: result
@@ -129,7 +182,7 @@ class K2Frontend(private val incremental: K2Incremental? = null) : ExtensibleFro
     }
 }
 
-private class Messages(private val sources: Map<String, Source>) : MessageCollector {
+internal class Messages(private val sources: Map<String, Source>) : MessageCollector {
     val all = mutableListOf<Diagnostic>()
     override fun clear() = all.clear()
     override fun hasErrors() = all.any { it.error }

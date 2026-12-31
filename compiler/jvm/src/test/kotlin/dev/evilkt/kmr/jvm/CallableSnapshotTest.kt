@@ -6,6 +6,20 @@ import kotlin.test.*
 
 class CallableSnapshotTest {
     @Test
+    fun safeSelectorKeepsResolvedLibraryCallAndNullableOuterType() {
+        val code = "fun show(xs: List<String>?) = xs?.joinToString()"
+        val result = K2Frontend().analyze(ModuleInput("sample", "jvm", listOf(Source("Safe.kt", code))), emptyList())
+        assertTrue(result.successful, result.diagnostics.toString())
+        val call = result.calls.single { it.callable == "kotlin.collections.joinToString" }
+        assertEquals("joinToString", code.substring(call.use.start, call.use.end))
+        assertEquals("kotlin.String", assertIs<ClassType>(call.typeArguments.single()).classifier.key)
+        assertIs<ClassType>(call.result)
+        val outer = Span("Safe.kt", code.indexOf("xs?."), code.length)
+        assertEquals(NullableType(call.result), result.expressionTypes[outer])
+        assertTrue(result.libraryAccesses.any { it.callable == call.callable })
+    }
+
+    @Test
     fun privateSuspendingCallsAndLambdaResultsSurviveProjection() {
         val text =
             """

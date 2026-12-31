@@ -38,6 +38,16 @@ class ProjectionSessionTest {
         assertEquals("ok",s.resolve(id,"bad",{"ok"}))
     }
 
+    @Test fun aReadRefreshesTheEntryBeforeEviction() {
+        val session = ProjectionSession<String, String>("one", "window", 2)
+        session.resolve(id, "a", { "original" })
+        session.resolve(id, "b", { "older" })
+        assertEquals("original", session.resolve(id, "a", { error("Expected a cache hit") }))
+        session.resolve(id, "c", { "third" })
+        assertEquals("original", session.resolve(id, "a", { error("Reading a must refresh it") }))
+        assertEquals("new", session.resolve(id, "b", { "new" }))
+    }
+
     @Test fun replacementAndRemovalDropOnlyAffectedLookups() {
         val index = LookupIndex<String>()
         val a = LookupName("a","title")
