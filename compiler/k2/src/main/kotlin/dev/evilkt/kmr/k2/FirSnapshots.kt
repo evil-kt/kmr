@@ -183,11 +183,25 @@ private class Reader(private val module: String, private val signatureAliases: M
         return status.visibility == Visibilities.Public || status.visibility == Visibilities.Internal
     }
 
+    // Recoverable redeclarations share a ClassId or callable name. Keep both
+    // origins instead of replacing the first and failing TypeSystem.index.
+    // Disambiguate only collisions. Stable symbols never depend on offsets.
+    private fun declarationId(base: SymbolId, path: String): SymbolId {
+        if (base !in positions) return base
+        val local = base.copy(key = "${base.key}#source:${path.length}:$path")
+        if (local !in positions) return local
+        var n = 2
+        while (true) {
+            val candidate = local.copy(key = "${local.key}#${n++}")
+            if (candidate !in positions) return candidate
+        }
+    }
+
     private fun declaration(node: FirDeclaration, path: String): Declaration? {
         val span = node.source?.range(path) ?: return null
         val declaration = when (node) {
             is FirRegularClass -> {
-                val key = id(node.symbol.classId)
+                val key = declarationId(id(node.symbol.classId), path)
                 register(key, node.typeParameters)
                 ClassDeclaration(key, node.name.asString(), node.typeParameters.size,
                     node.superTypeRefs.map { convert(it.coneType) },
@@ -198,7 +212,7 @@ private class Reader(private val module: String, private val signatureAliases: M
                 val receiver = callable.receiverParameter?.typeRef?.coneType
                 val args = (node as? FirNamedFunction)?.valueParameters.orEmpty()
                 val name = callable.symbol.callableId ?: return null
-                val key = callableKey(callable)
+                val key = declarationId(callableKey(callable), path)
                 register(key, callable.typeParameters)
                 val result = convert(callable.returnTypeRef.coneType)
                 val extension = receiver?.let(::convert)

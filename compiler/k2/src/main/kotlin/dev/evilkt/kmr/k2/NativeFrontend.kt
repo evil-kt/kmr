@@ -72,6 +72,12 @@ class NativeSession<I : Any> internal constructor(
         snapshot = result.copy(external = provider.project(input, headers, result))
     }
 
+    /** Target checks can veto delivery after FIR and after conversion. */
+    val hasErrors: Boolean get() {
+        checkOpen()
+        return diagnostics.any { it.error }
+    }
+
     fun report(diagnostic: Diagnostic) {
         checkOpen()
         diagnostics += diagnostic

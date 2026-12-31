@@ -7,7 +7,9 @@ import dev.evilkt.kmr.compiler.ModuleInput
 import dev.evilkt.kmr.compiler.Source
 import dev.evilkt.kmr.k2.NativeCompiler
 import dev.evilkt.kmr.k2.NativeSession
-import org.jetbrains.kotlin.KtInMemoryTextSourceFile
+import dev.evilkt.kmr.k2.K2Inputs
+import dev.evilkt.kmr.k2.OfficialK2
+import dev.evilkt.kmr.k2.PlatformChecks
 import org.jetbrains.kotlin.KtSourceFile
 import org.jetbrains.kotlin.cli.common.*
 import org.jetbrains.kotlin.cli.common.fir.FirDiagnosticsCompilerResultsReporter
@@ -38,7 +40,7 @@ class K2IrCompiler(
 ) : NativeCompiler<IrModuleFragment> {
     /** Consume IR synchronously while its compiler session is alive. No snapshot or codegen. */
     fun compile(input: ModuleInput, consume: (IrModuleFragment) -> Unit): List<Diagnostic> =
-        compile(input, emptyList(), null, consume)
+        compile(input, input.bindings, null, consume)
 
     /** Optional adapter for hosts already using KMR's NativeFrontend. */
     override fun compile(input: ModuleInput, headers: List<Source>, session: NativeSession<IrModuleFragment>) {
@@ -56,7 +58,7 @@ class K2IrCompiler(
         val byPath = sources.associateBy { it.path }
         require(byPath.size == sources.size) { "Duplicate Kotlin source path" }
         require(byPath.keys.containsAll(settings.commonSources)) { "Unknown common source" }
-        val files = sources.map { KtInMemoryTextSourceFile(it.path.substringAfterLast('/'), it.path, it.text) }
+        val files = K2Inputs(input, headers).files
         val messages = Messages(byPath)
         val collector = GroupingMessageCollector(messages, false, false)
         val disposable = Disposer.newDisposable()
@@ -92,19 +94,22 @@ class K2IrCompiler(
                 phase.createLibraryListForJvm(name, config, args.friendPaths.toList()),
                 { it.path in settings.commonSources }, { false }, { _, _ -> true }, context
             )
-            val outputs = sessions.map { (session, sourcesInSession) ->
-                val raw = when (parser) {
-                    K2IrParser.LIGHT_TREE -> session.buildFirViaLightTree(sourcesInSession, diagnostics, false, null)
-                    K2IrParser.MULTIPLATFORM -> sourcesInSession.mapNotNull { session.buildKmpFir(it, diagnostics) }
+            val result = OfficialK2.run(
+                sessions, PlatformChecks.BEFORE_IR,
+                resolve = { (session, group) ->
+                    val raw = when (parser) {
+                        K2IrParser.LIGHT_TREE -> session.buildFirViaLightTree(group, diagnostics, false, null)
+                        K2IrParser.MULTIPLATFORM -> group.mapNotNull { session.buildKmpFir(it, diagnostics) }
+                    }
+                    if (hasErrors()) null else resolveAndCheckFir(session, raw, diagnostics)
+                },
+                checkPlatform = { it.runPlatformCheckers(diagnostics) },
+                failed = ::hasErrors,
+                resolved = { resolved -> native?.capture(resolved) { it.sourceFile?.path } },
+                convert = { output ->
+                    JvmFir2IrPipelinePhase.executePhase(JvmFrontendPipelineArtifact(output, config, project, files))
                 }
-                if (hasErrors()) return finish()
-                resolveAndCheckFir(session, raw, diagnostics)
-            }
-            outputs.runPlatformCheckers(diagnostics)
-            if (hasErrors()) return finish()
-            native?.capture(outputs.flatMap { it.fir }) { it.sourceFile?.path }
-            val frontend = JvmFrontendPipelineArtifact(AllModulesFrontendOutput(outputs), config, project, files)
-            val result = JvmFir2IrPipelinePhase.executePhase(frontend)
+            )
             val reports = finish()
             if (!hasErrors()) {
                 consume(checkNotNull(result) { "K2 stopped before IR delivery" }.result.irModuleFragment)

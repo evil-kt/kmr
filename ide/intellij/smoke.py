@@ -52,7 +52,8 @@ with tempfile.TemporaryDirectory(prefix="kmr-probe-", dir=build) as folder:
              launch["mainClass"], "kmrProbe", str(sample)]
     log = build / f"smoke-{mode}.log"
     with log.open("w") as output:
-        result = subprocess.run(args, stdout=output, stderr=subprocess.STDOUT, timeout=160, cwd=box)
+        timeout = 540 if os.environ.get("KMR_SMOKE_KGO") == "1" else 160
+        result = subprocess.run(args, stdout=output, stderr=subprocess.STDOUT, timeout=timeout, cwd=box)
     marker = sample / "verified"
     if result.returncode or not marker.exists() or marker.read_text() != f"{expected} kjs draft=kotlin.Int":
         if (box / "log/idea.log").exists():

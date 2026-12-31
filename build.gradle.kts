@@ -76,7 +76,48 @@ val kmrSourcesZip = tasks.register<Zip>("kmrSourcesZip") {
         checksum.writeText(HexFormat.of().formatHex(digest) + "  " + file.name + "\n")
     }
 }
-tasks.assemble { dependsOn(kmrSourcesZip) }
+// Host compiler source distribution. These files are compiled against the
+// host's official K2, independently of the JVM reference application.
+val kmrHostVersion = tasks.register("kmrHostVersion") {
+    val destination = layout.buildDirectory.file("generated/k2-sources/kmr-version.txt")
+    inputs.property("kmrVersion", kmrVersion)
+    outputs.file(destination)
+    doLast { destination.get().asFile.writeText(kmrVersion + "\n") }
+}
+val kmrK2SourcesZip = tasks.register<Zip>("kmrK2SourcesZip") {
+    group = "distribution"
+    description = "Bundle the native frontend and the minimal common model for an official K2 host."
+    archiveBaseName.set("kmr-k2-sources")
+    destinationDirectory.set(layout.buildDirectory.dir("distributions"))
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    from("LICENSE")
+    val selected = linkedSetOf<String>()
+    fun select(id: String) {
+        if (selected.add(id)) fragments.getValue(id).requires.forEach(::select)
+    }
+    select("analysis")
+    for (id in selected) {
+        from(sourceRoots.getValue(id)) {
+            include("**/*.kt")
+            into(id)
+        }
+    }
+    from("compiler/k2/src/main/kotlin") {
+        include("**/*.kt")
+        into("k2")
+    }
+    from(kmrHostVersion)
+    val checksum = archiveFile.get().asFile.let { it.resolveSibling(it.name + ".sha256") }
+    outputs.file(checksum)
+    doLast {
+        val file = archiveFile.get().asFile
+        val digest = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+        checksum.writeText(HexFormat.of().formatHex(digest) + "  " + file.name + "\n")
+    }
+}
+tasks.assemble { dependsOn(kmrSourcesZip, kmrK2SourcesZip) }
 
 subprojects {
     group = "com.evil-kt.kmr"

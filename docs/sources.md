@@ -79,3 +79,7 @@ check(result.successful) { result.diagnostics }
 ```
 
 公共源码与平台实现要分开标记。自定义目标还需要提供相应的标准库并检查目标支持的语言特性。K2、PSI、CLI 和 IntelliJ 适配器仍在宿主侧构建。更多细节见[组装前端](frontend.md)。
+
+## 官方 K2 宿主
+
+[原生 K2 源码包](../compiler/k2/README.md#由宿主直接编译)包含 JVM 专属代码，由 `kmrK2SourcesZip` 生成。它与跨平台公共源码 ZIP 分开发布。只需要类型和查询的工程应继续按上文选择公共单元。

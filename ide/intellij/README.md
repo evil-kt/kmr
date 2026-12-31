@@ -56,3 +56,9 @@ python3 ide/intellij/smoke.py "$RIDER" evil
 ```
 
 检查 Kotlin 文件归属、词法高亮、操作和扩展注册、内存草稿推断、引用及成员结果、过期提交与文档变更。采用无界面进程，没有测量键入到弹窗的时间，也未验证完整 GUI 工作流。
+
+## Kotlin/Go 原生分析
+
+在应用的 `go.mod` 旁使用 `kmr.go.json`，将 `target` 和 `engine` 均设为 `kgo`。`sources` 登记 Kotlin 源，`foreignSources` 登记 Go 源。仍可识别 `engine=kgo` 的旧 `kcore.json` 和 `kcore.go.json`。保存清单后，运行 **Analyze KMR Module**。Go 工作进程取得当前模块的声明，不需要手动写入 `kgobind.json`。
+
+设置 `KGO_HOME`、`KGO_JAVA_HOME` 和可选的 `KGO_USE_ENGINE`。新引擎包含 `kmr-k2.jar`，插件只加载该引擎及 `build/kmr/<版本>/worker`。不含此 JAR 的旧安装保留旧进程入口。开启 `KMR_SMOKE_KGO=1` 运行 `smoke.py` 可额外验证未保存的 Kotlin 和 Go 文档、跳转来源和重命名预览失效。

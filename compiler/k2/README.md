@@ -48,3 +48,17 @@ python3 -B compiler/k2/build_for_host.py --lib "$K2_LIB" --out "$OUT/kmr-k2.jar"
 脚本使用根目录 `gradle.properties` 中的 `kmrVersion` 选择同版模型 JAR。若构建模型时传了 `-PkmrVersion=...`，运行脚本时也传入相同的 `--kmr-version ...`。
 
 `K2_LIB` 需要同一版本的 `kotlin-compiler-embeddable` 及其依赖。运行时放入 `type/build/libs` 和 `compiler/build/libs` 的模型 JAR、对应版本的 `kmr-k2.jar` 及宿主依赖。K2 原生 API 可能变化，不保证跨版本复用同一个桥接 JAR。
+
+## 共享官方 K2 编译流程
+
+[OfficialK2](src/main/kotlin/dev/evilkt/kmr/k2/OfficialK2.kt) 组织官方 Kotlin 编译器的解析、FIR 观察、平台检查和 IR 转换。JVM 参考实现和 [KlibCompiler](src/main/kotlin/dev/evilkt/kmr/k2/KlibCompiler.kt) 复用同一套顺序与错误检查。这条路径不需要引入独立的 Common Kotlin 编译器。
+
+- JVM 宿主可用 `K2IrCompiler`，直接编译时 `input.bindings` 一同进入会话。原生调用方经 `NativeFrontend` 提供声明头和注册器。
+- 采用 KLIB 转换规则的宿主用 `NativeFrontend(KlibCompiler { input, headers -> … }, consume)`。每次请求新建 `KlibTarget`，提供内建类型、符号命名、标准库、会话工厂和诊断策略。默认使用官方 LightTree。`KlibCompiler` 只进行内存转换，不写 KLIB。
+- `K2Inputs` 区分用户文件、平台声明和目标标准库。`compilerPath` 可将逻辑名关联到调试路径。文件按给定顺序进入会话，文本来自同一份 `Source`。标准库不进入外部快照。
+- `beforeIr` 观察用户 FIR。需要在 FIR2IR 后补做平台检查时设置 `PlatformChecks.AFTER_IR`。可恢复的类型错误仍能生成快照，检查失败时须报告至少一条错误。`prepare` 负责平台 IR 检查和交付对象构造。错误会阻止消费者运行。
+- `K2Ir` 中的原生 IR、内建类型和源文件映射只能在同步回调内访问。结束时释放引用。`ParserEnvironment` 为需要额外语法扫描或 PSI 的宿主提供独立、延迟初始化的环境，宿主在不再使用时关闭。
+
+### 由宿主直接编译
+
+在 KMR 根目录运行 `./gradlew kmrK2SourcesZip`，将 `build/distributions/kmr-k2-sources-<版本>.zip` 与 SHA-256 一并交付。归档包含 `analysis` 的公共源码依赖闭包、当前模块的 JVM 原生 K2 代码、版本与许可。使用与宿主相同的官方编译器分别编译，避免在同一类路径混用该归档和已经包含这些类的框架 JAR。应用可以锁定归档独立构建，无须依赖相邻的 KMR 源码。

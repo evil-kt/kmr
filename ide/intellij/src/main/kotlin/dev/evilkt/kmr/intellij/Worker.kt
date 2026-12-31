@@ -37,6 +37,7 @@ object Worker {
         fun home(name: String) = File(requireNotNull(System.getenv(name)) { "Set $name in the IDE environment" })
         val java = if (engine == "kgo") File(home("KGO_JAVA_HOME"), "bin/java")
             else File(System.getProperty("java.home"), "bin/java")
+        var legacyGo = false
         val jars = when (engine) {
             "standard" -> listOf(lib.toFile())
             "kdart" -> listOf(home("KDART_HOME").resolve("build/install/kdart/lib"))
@@ -44,8 +45,10 @@ object Worker {
                 val root = home("KGO_HOME")
                 val version = System.getenv("KGO_USE_ENGINE") ?: "2.5.0"
                 require(version in setOf("2.5.0", "2.4.21"))
-                listOf(root.resolve("build/frontend/engines/$version/jvm/lib"),
-                    root.resolve("build/kcore/$version"), root.resolve("build/kcore/$version/worker"))
+                val lib = root.resolve("build/frontend/engines/$version/jvm/lib")
+                legacyGo = !lib.resolve("kmr-k2.jar").isFile
+                if (legacyGo) listOf(lib, root.resolve("build/kcore/$version"), root.resolve("build/kcore/$version/worker"))
+                else listOf(lib, root.resolve("build/kmr/$version/worker"))
             }
             else -> error("Unknown KMR engine")
         }
@@ -55,7 +58,7 @@ object Worker {
         }
         // External workers keep their own entry points and exchange JSON with KMR.
         val main = when (engine) {
-            "kgo" -> listOf("kgo.kcore.WorkspaceKt")
+            "kgo" -> listOf(if (legacyGo) "kgo.kcore.WorkspaceKt" else "kgo.kmr.WorkspaceKt")
             "kdart" -> listOf("dev.evilkt.kcore.jvm.MainKt", "--workspace")
             else -> listOf("dev.evilkt.kmr.jvm.MainKt", "--workspace")
         }
@@ -66,7 +69,7 @@ object Worker {
             val output = CompletableFuture.supplyAsync { process.inputStream.bufferedReader().use { it.readText() } }
             val errors = CompletableFuture.supplyAsync { process.errorStream.bufferedReader().use { it.readText() } }
             process.outputStream.bufferedWriter().use { gson.toJson(sources, it) }
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(if (engine == "kgo") 420 else 120)
             while (!process.waitFor(150, TimeUnit.MILLISECONDS)) {
                 if (canceled()) throw com.intellij.openapi.progress.ProcessCanceledException()
                 check(System.nanoTime() < deadline) { "KMR frontend timed out" }
@@ -75,7 +78,12 @@ object Worker {
             check(process.exitValue() in 0..1 && text.isNotEmpty()) { errors.get(5, TimeUnit.SECONDS).takeLast(1800) }
             return gson.fromJson(text, Report::class.java)
         } finally {
-            if (process.isAlive) process.destroyForcibly()
+            if (process.isAlive) {
+                // Stop the worker's planner, Go binder and compiler children as well.
+                val children = process.descendants().use { it.toList() }
+                process.destroyForcibly()
+                children.asReversed().forEach { if (it.isAlive) it.destroyForcibly() }
+            }
         }
     }
 }

@@ -30,7 +30,8 @@ internal data class Tracked(val file: VirtualFile, val document: Document) {
 internal data class Snapshot(
     val config: File, val inputs: Map<String, Tracked>, val edits: Map<String, String>, val host: String,
     val environment: EnvironmentId = EnvironmentId(config.parent, config.name, "jvm", "default"),
-    val engine: String = "standard", val roots: List<File> = emptyList(), val libraries: List<File> = emptyList()
+    val engine: String = "standard", val roots: List<File> = emptyList(), val libraries: List<File> = emptyList(),
+    val foreignEdits: Map<String, String> = emptyMap()
 ) {
     fun current() = inputs.values.all { it.current() }
 }
@@ -58,21 +59,32 @@ class ChecksService {
 
 private fun configurations(project: Project, active: VirtualFile): List<VirtualFile> {
     val root = File(requireNotNull(project.basePath)).canonicalFile
+    // Support the former Go manifest while migrating projects, without
+    // registering older JVM or Dart configurations in the KMR host.
+    fun isManifest(file: VirtualFile): Boolean {
+        val name = file.name
+        if (name == "kmr.json" || name.matches(Regex("kmr[.][a-zA-Z0-9_-]+[.]json"))) return true
+        if (name !in setOf("kcore.json", "kcore.go.json")) return false
+        if (!File(file.path).canonicalFile.toPath().startsWith(root.toPath())) return false
+        return runCatching {
+            val config = JsonParser.parseString(com.intellij.openapi.vfs.VfsUtilCore.loadText(file)).asJsonObject
+            config["engine"]?.asString == "kgo" && config["target"]?.asString == "kgo"
+        }.getOrDefault(false)
+    }
     val folder = generateSequence(active.parent) { it.parent }
         .takeWhile { File(it.path).canonicalFile.toPath().startsWith(root.toPath()) }
-        .firstOrNull { dir -> dir.children.any { it.name == "kmr.json" ||
-            it.name.matches(Regex("kmr[.][a-zA-Z0-9_-]+[.]json")) } }
+        .firstOrNull { dir -> dir.children.any(::isManifest) }
         ?: error("No KMR configuration between the current file and project root")
     val relative = File(active.path).relativeTo(File(folder.path)).invariantSeparatorsPath
     return folder.children.filter {
-        (it.name == "kmr.json" || it.name.matches(Regex("kmr[.][a-zA-Z0-9_-]+[.]json"))) &&
+        isManifest(it) &&
             File(it.path).canonicalFile.toPath().startsWith(root.toPath()) &&
             JsonParser.parseString(com.intellij.openapi.vfs.VfsUtilCore.loadText(it)).asJsonObject
                 .getAsJsonArray("sources")?.any { entry -> entry.asString == relative } == true
     }.sortedBy { it.name }.also { require(it.isNotEmpty()) { "Source is not in a KMR module" } }
 }
 
-private fun capture(project: Project, active: VirtualFile, manifest: VirtualFile): Snapshot {
+internal fun capture(project: Project, active: VirtualFile, manifest: VirtualFile): Snapshot {
     val folder = manifest.parent
     val manager = FileDocumentManager.getInstance()
     val files = mutableMapOf<String, Tracked>()
@@ -87,11 +99,20 @@ private fun capture(project: Project, active: VirtualFile, manifest: VirtualFile
     val config = track(manifest.name)
     require(!manager.isDocumentUnsaved(config.document)) { "Save kmr.json before running analysis" }
     val json = JsonParser.parseString(config.document.text).asJsonObject
-    json.getAsJsonArray("bindings")?.forEach {
+    val liveGo = json["engine"]?.asString == "kgo" && json["target"]?.asString == "kgo"
+    val foreignEdits = mutableMapOf<String, String>()
+    // kgo now gets bindings from its own module planner. A saved kgobind
+    // snapshot can be stale or absent, including when switching build tags.
+    if (!liveGo) json.getAsJsonArray("bindings")?.forEach {
         require(!manager.isDocumentUnsaved(track(it.asString).document)) { "Save binding files first" }
     }
     json.getAsJsonArray("foreignSources")?.forEach {
-        require(!manager.isDocumentUnsaved(track(it.asString).document)) { "Save foreign sources before synchronization" }
+        val path = it.asString
+        val doc = track(path).document
+        if (manager.isDocumentUnsaved(doc)) {
+            require(liveGo && path.endsWith(".go")) { "Save foreign sources before synchronization" }
+            foreignEdits[path] = doc.text
+        }
     }
     val owners = mutableSetOf<String>()
     for (item in requireNotNull(json.getAsJsonArray("sources")) { "Missing sources in kmr.json" }) {
@@ -116,7 +137,7 @@ private fun capture(project: Project, active: VirtualFile, manifest: VirtualFile
     require(engine == "standard" || engine == id.target && engine in setOf("kgo", "kdart"))
     val roots = paths("sourceRoots").ifEmpty { listOf(base) }
     require(roots.all { it.isDirectory })
-    return Snapshot(File(manifest.path), files, edits, owners.single(), id, engine, roots, paths("analysisLibraries"))
+    return Snapshot(File(manifest.path), files, edits, owners.single(), id, engine, roots, paths("analysisLibraries"), foreignEdits)
 }
 
 class AnalyzeAction : AnAction() {
@@ -156,7 +177,7 @@ class AnalyzeAction : AnAction() {
             private lateinit var result: Report
             override fun run(indicator: ProgressIndicator) {
                 fun active() = !project.isDisposed && !indicator.isCanceled && service.active(ticket) && input.current()
-                result = Worker.analyze(input.config, input.edits, input.engine) { !active() }
+                result = Worker.analyze(input.config, input.edits + input.foreignEdits, input.engine) { !active() }
                 if (!active() || result.target != ticket.id.target) return
                 // The classpath and generated roots are isolated from normal build outputs.
                 if (result.diagnostics.none { it.error } && input.roots.isNotEmpty() &&

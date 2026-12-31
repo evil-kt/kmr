@@ -79,6 +79,7 @@ class Probe : ModernApplicationStarter() {
             }
             check(cache.current(file) == null)
             check(original == root.resolve("Main.kt").readText())
+            if (System.getenv("KMR_SMOKE_KGO") == "1") checkGoDocuments(root.resolve("mixed"))
             root.resolve("verified").writeText("${snapshot.owner} ${report.target} draft=kotlin.Int")
             exitProcess(0)
         } catch (t: Throwable) {
@@ -86,4 +87,65 @@ class Probe : ModernApplicationStarter() {
             exitProcess(1)
         }
     }
+}
+
+/** Opt-in integration with the Go worker. Keep the two in-memory documents
+ * different from both the saved source and the (deliberately missing) old header. */
+private fun checkGoDocuments(root: File) {
+    val go = root.resolve("values/api.go")
+    go.parentFile.mkdirs()
+    val kotlin = root.resolve("Main.kt")
+    val config = root.resolve("kmr.go.json")
+    root.resolve("go.mod").writeText("module example.test/editor\n\ngo 1.26.0\n")
+    config.writeText("""{"target":"kgo","engine":"kgo","sources":["Main.kt"],
+        "bindings":["kgobind.json"],"foreignSources":["values/api.go"]}""")
+    val original = "package values\nfunc Echo(n string) string {return n}\n"
+    val saved = "import go.example.test.editor.values.echo\nfun draft() = echo(\"A\")\n"
+    go.writeText(original)
+    kotlin.writeText(saved)
+    val vfs = com.intellij.openapi.vfs.LocalFileSystem.getInstance()
+    val files = listOf(go, kotlin, config).map { requireNotNull(vfs.refreshAndFindFileByIoFile(it)) }
+    val project = ProjectManager.getInstance().defaultProject
+    lateinit var input: Snapshot
+    ApplicationManager.getApplication().invokeAndWait {
+        val docs = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+        val goDoc = requireNotNull(docs.getDocument(files[0]))
+        val ktDoc = requireNotNull(docs.getDocument(files[1]))
+        WriteCommandAction.runWriteCommandAction(project, Runnable {
+            goDoc.setText(original.replace("string", "int"))
+            ktDoc.setText(saved.replace("\"A\"", "42"))
+        })
+        com.intellij.psi.PsiDocumentManager.getInstance(project).commitAllDocuments()
+        input = capture(project, files[1], files[2])
+        check(input.foreignEdits["values/api.go"] == goDoc.text && input.edits["Main.kt"] == ktDoc.text)
+    }
+    val report = Worker.analyze(input.config, input.edits + input.foreignEdits, input.engine)
+    check(report.diagnostics.none { it.error }) { report.diagnostics }
+    check(report.declarations.single { it.name == "draft" }.type == "kotlin.Int")
+    check(report.origins(input).any { it.file.canonicalFile == go.canonicalFile && it.name == "Echo" })
+    val cache = ChecksService()
+    check(cache.publish(cache.begin(input), input, report))
+    val docs = input.inputs.mapValues { (_, source) ->
+        dev.evilkt.kmr.ide.DocumentVersion(source.document.modificationStamp, source.document.text)
+    }
+    val at = input.edits.getValue("Main.kt").lastIndexOf("echo")
+    val external = requireNotNull(report.external)
+    val token = requireNotNull(external.bindingAt("Main.kt", at)?.origin?.location)
+    check(token.path == "values/api.go" && token.start == original.indexOf("Echo"))
+    val preview = PlatformEdits.plan(external, docs, "Main.kt", at, "Reply")
+    check(preview.changes["Main.kt"] == input.edits.getValue("Main.kt").replace("echo", "reply"))
+    check(preview.changes["values/api.go"] == input.foreignEdits.getValue("values/api.go").replace("Echo", "Reply"))
+    check(cache.current(files[1]) != null)
+    ApplicationManager.getApplication().invokeAndWait {
+        WriteCommandAction.runWriteCommandAction(project, Runnable {
+            input.inputs.getValue("values/api.go").document.insertString(0, "// edited again\\n")
+        })
+    }
+    check(cache.current(files[1]) == null)
+    check(runCatching { preview.verify { path ->
+        input.inputs[path]?.document?.let { dev.evilkt.kmr.ide.DocumentVersion(it.modificationStamp, it.text) }
+    } }.isFailure)
+    println("PASS Kotlin call -> Go declaration, rename preview and invalidation on next Go edit")
+    check(go.readText() == original && kotlin.readText() == saved && !root.resolve("kgobind.json").exists())
+    println("PASS unsaved Kotlin + Go documents, fresh binding, source origin and no file writes")
 }

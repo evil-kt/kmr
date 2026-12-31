@@ -4,6 +4,18 @@ import dev.evilkt.kmr.compiler.*
 import kotlin.test.*
 
 class NativeFrontendTest {
+    @Test fun namesAreDistinctAndPositionsReferToTheSnapshot() {
+        val user = Source("src/x.kt", "//🌱\nval x = 1")
+        val header = Source("bindings/x.kt", "val y = 2")
+        val files = K2Inputs(input.copy(sources = listOf(user)), listOf(header)) { "virtual/" + it.path }
+        assertEquals(Span(user.path, 5, 6), files.span("virtual/src/x.kt", 2, 1))
+        assertEquals(user, files.source("virtual/src/x.kt"))
+        assertNull(files.span("virtual/src/x.kt", 2, 90))
+        assertFailsWith<IllegalArgumentException> {
+            K2Inputs(input.copy(sources = listOf(user)), listOf(header)) { "same.kt" }
+        }
+    }
+
     private val input = ModuleInput("demo", "native", listOf(Source("one.kt", "fun f() = 1")))
     private val headers = listOf(Source("library.kt", "external fun lookup(): Int"))
     private val platforms = Platforms(listOf(object : Platform {

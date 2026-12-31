@@ -9,6 +9,35 @@ import org.jetbrains.kotlin.ir.util.dump
 import kotlin.test.*
 
 class K2IrCompilerTest {
+    @Test fun redeclarationsRetainBothSourceLocationsWithoutMaskingK2Errors() {
+        val sources = listOf(Source("one.kt", "class Dup"), Source("two.kt", "class Dup"))
+        val engine = NativeFrontend(K2IrCompiler()) { _, _ -> fail("invalid program delivered IR") }
+        val result = Frontend(Platforms(listOf(JvmPlatform())), engine).analyze(input(*sources.toTypedArray())).result
+        assertFalse(result.successful)
+        val ids = result.files.flatMap { it.declarations }.filter { it.name == "Dup" }.map { it.id }
+        assertEquals(2, ids.toSet().size)
+        assertEquals(setOf("one.kt", "two.kt"), ids.map { result.origins.getValue(it).path }.toSet())
+    }
+
+    @Test fun directIrIncludesDeclaredHeadersAndKeepsLogicalPaths() {
+        val source = Source("src/Use.kt", "package demo\nfun use() = value()")
+        val binding = Source("bindings/Use.kt", "package demo\nfun value() = 42")
+        val module = input(source).copy(bindings = listOf(binding))
+        val ir = run(module, K2IrParser.LIGHT_TREE)
+        assertContains(ir, "src/Use.kt")
+        assertContains(ir, "bindings/Use.kt")
+        assertContains(ir, "name:use")
+    }
+
+    @Test fun recoverableErrorsKeepFirButCannotPublishIr() {
+        val source = Source("Draft.kt", "fun good() = 42\nfun bad() = missing(good())")
+        val frontend = NativeFrontend(K2IrCompiler()) { _, _ -> fail("IR on errors") }
+        val result = frontend.analyze(input(source), emptyList())
+        assertFalse(result.successful)
+        assertTrue(result.files.single().declarations.any { it.name == "good" })
+        assertTrue(result.diagnostics.any { it.error && it.span?.path == source.path })
+    }
+
     private fun input(vararg sources: Source) = ModuleInput("probe", "jvm", sources.toList())
     private fun run(input: ModuleInput, parser: K2IrParser): String {
         val dumps = mutableListOf<String>()

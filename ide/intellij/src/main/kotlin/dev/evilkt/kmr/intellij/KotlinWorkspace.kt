@@ -59,7 +59,7 @@ object KotlinWorkspace {
         require(!java.nio.file.Files.isSymbolicLink(inventory.toPath()))
         val managed = if (inventory.isFile) inventory.readLines().toSet() else emptySet()
         for ((name, bytes) in files) {
-            require(name.endsWith(".kt") && name.split('/').all { it.matches(Regex("[a-zA-Z0-9_.-]+")) && it !in setOf(".", "..") })
+            require(name.endsWith(".kt") && name.split('/').all { it.matches(Regex("[a-zA-Z0-9_@.-]+")) && it !in setOf(".", "..") })
             val path = File(folder, name)
             require(path.canonicalFile.toPath().startsWith(folder.canonicalFile.toPath()))
             if (!path.isFile || !bytes.contentEquals(path.readBytes())) {

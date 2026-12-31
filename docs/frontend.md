@@ -225,6 +225,8 @@ printf '%s' '{"Main.kt":"import dev.kjs.tables.twice\nfun total() = twice(false)
 
 ## 接入 kjs 和 kgo
 
+本节是 JVM 参考宿主的适配样例。完整 Kotlin/Go 工具链通过 [KlibCompiler](../compiler/k2/README.md) 使用官方 K2 和自身的目标配置，单独注册平台，避免与同名示例冲突。
+
 [内置平台](../compiler/jvm/src/main/kotlin/dev/evilkt/kmr/jvm/Platforms.kt) 接受预生成输入。两个示例的声明文件随仓库保存，常规测试无需启动 Node 或 Go。
 
 | 来源 | 使用的输入与验证 | 现有边界 |
